@@ -1,38 +1,28 @@
-#![cfg_attr(not(feature = "export-abi"), no_main)]
+
+#![no_main]
+#![no_std]
 extern crate alloc;
 
-use alloc::string::String;
-use keccak_const::Keccak256;
+
+use alloy_primitives::FixedBytes;
 /// Import items from the SDK. The prelude contains common traits and macros.
-use stylus_sdk::{
-    abi::Bytes,
-    alloy_primitives::{address, Address, FixedBytes, U256},
-    alloy_sol_types::{
-        sol,
-        sol_data::{Address as SOLAddress, FixedBytes as SolFixedBytes, *},
-        SolType,
-    },
-    call::{self, Call},
-    prelude::*,
-};
+use stylus_sdk::{abi::Bytes, alloy_primitives::{address, Address, U256}, call::{self, Call}, prelude::*, crypto::keccak};
+use alloc::string::String;
+use alloy_sol_types::{sol_data::{Address as SOLAddress, FixedBytes as SolFixedBytes, *}, SolType, sol};
 
-type ECRECOVERType = (
-    SolFixedBytes<32>,
-    Uint<8>,
-    SolFixedBytes<32>,
-    SolFixedBytes<32>,
-);
+type ECRECOVERType = (SolFixedBytes<32>, Uint<8>, SolFixedBytes<32>, SolFixedBytes<32>);
 
-sol! {
+sol!{
     error EcrecoverCallError();
     error InvalidSignatureLength();
 }
 
 // Define some persistent storage using the Solidity ABI.
 // `VerifySignature` will be the entrypoint.
-#[storage]
-#[entrypoint]
-pub struct VerifySignature;
+#[storage]  
+#[entrypoint]  
+pub struct VerifySignature;  
+
 
 #[derive(SolidityError)]
 pub enum VerifySignatureError {
@@ -42,15 +32,6 @@ pub enum VerifySignatureError {
 
 const ECRECOVER: Address = address!("0000000000000000000000000000000000000001");
 const SIGNED_MESSAGE_HEAD: &'static str = "\x19Ethereum Signed Message:\n32";
-
-// Declare private method.
-impl VerifySignature {
-    fn keccak256(&self, data: Bytes) -> FixedBytes<32> {
-        // prepare hasher
-        let hasher = Keccak256::new().update(&data).finalize()
-        FixedBytes(hasher)
-    }
-}
 
 /// Declare that `VerifySignature` is a contract with the following external methods.
 #[public]
@@ -76,14 +57,8 @@ impl VerifySignature {
         message: String,
         nonce: U256,
     ) -> FixedBytes<32> {
-        let message_data = [
-            &to.to_vec(),
-            &amount.to_be_bytes_vec(),
-            message.as_bytes(),
-            &nonce.to_be_bytes_vec(),
-        ]
-        .concat();
-        self.keccak256(message_data.into())
+        let message_data = [&to.to_vec(), &amount.to_be_bytes_vec(), message.as_bytes(), &nonce.to_be_bytes_vec()].concat();
+        keccak(message_data).into()
     }
 
     /* 3. Sign message hash
@@ -98,9 +73,8 @@ impl VerifySignature {
     0x993dab3dd91f5c6dc28e17439be475478f5635c92a56e17e82349d3fb2f166196f466c0b4e0c146f285204f0dcb13e5ae67bc33f4b888ec32dfe0a063e8f3f781b
     */
     pub fn get_eth_signed_message_hash(&self, message_hash: FixedBytes<32>) -> FixedBytes<32> {
-        let message_to_be_decoded =
-            [SIGNED_MESSAGE_HEAD.as_bytes(), &message_hash.to_vec()].concat();
-        self.keccak256(message_to_be_decoded.into())
+        let message_to_be_decoded = [SIGNED_MESSAGE_HEAD.as_bytes(), &message_hash.to_vec()].concat();
+        keccak(message_to_be_decoded).into()
     }
 
     /* 4. Verify signature
@@ -132,21 +106,14 @@ impl VerifySignature {
     pub fn recover_signer(
         &self,
         eth_signed_message_hash: FixedBytes<32>,
-        signature: Bytes,
+        signature: Bytes
     ) -> Result<Address, VerifySignatureError> {
         let (r, s, v) = self.split_signature(signature);
-        self.ecrecover(eth_signed_message_hash, v, r, s)
-    }
-
-    pub fn split_signature(&self, signature: Bytes) -> (FixedBytes<32>, FixedBytes<32>, u8) {
-        let r = FixedBytes::from_slice(&signature[0..32]);
-        let s = FixedBytes::from_slice(&signature[32..64]);
-        let v = signature[64];
-        (r, s, v)
+        self.ecrecover_call(eth_signed_message_hash, v, r, s)
     }
 
     /// Invoke the ECRECOVER precompile.
-    pub fn ecrecover(
+    pub fn ecrecover_call(
         &self,
         hash: FixedBytes<32>,
         v: u8,
@@ -157,9 +124,19 @@ impl VerifySignature {
         let encoded_data = ECRECOVERType::abi_encode(&data);
         match call::static_call(Call::new(), ECRECOVER, &encoded_data) {
             Ok(result) => Ok(SOLAddress::abi_decode(&result, false).unwrap()),
-            Err(_) => Err(VerifySignatureError::EcrecoverCallError(
-                EcrecoverCallError {},
-            )),
+            Err(_) => Err(VerifySignatureError::EcrecoverCallError(EcrecoverCallError{})),
         }
     }
+
+
+    pub fn split_signature(
+        &self,
+        signature: Bytes
+    ) -> (FixedBytes<32>, FixedBytes<32>, u8) {
+        let r = FixedBytes::from_slice(&signature[0..32]);
+        let s = FixedBytes::from_slice(&signature[32..64]);
+        let v = signature[64];
+        (r, s, v)
+    }
+            
 }
